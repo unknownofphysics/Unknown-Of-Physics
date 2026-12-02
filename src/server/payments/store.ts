@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { getDataDir, registerDataCacheReset } from '../storage/dataDir.ts';
 import type {
   AuditLog,
   CouponRule,
@@ -56,7 +57,7 @@ const DEFAULT_COUPONS_STATE: CouponDatabaseState = {
   coupons: [],
 };
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = getDataDir();
 const DB_FILE = path.join(DATA_DIR, 'payments-db.json');
 const COUPONS_FILE = path.join(DATA_DIR, 'coupons-db.json');
 const SITE_DB_FILE = path.join(DATA_DIR, 'site-db.json');
@@ -76,6 +77,15 @@ let cachedSiteCoursesMap = new Map<string, CourseRecord>();
 
 // Dynamic coupons state in memory + persisted JSON
 let couponsMemory: CouponDatabaseState | null = null;
+
+registerDataCacheReset(() => {
+  memoryState = null;
+  enrollmentByUserCourseIndex = new Map();
+  couponsMemory = null;
+  cachedSiteCoursesMtime = -1;
+  cachedSiteCoursesMap = new Map();
+  paymentDirty = false;
+});
 
 function rebuildEnrollmentIndex(state: PaymentDatabaseState): void {
   const map = new Map<string, Enrollment>();

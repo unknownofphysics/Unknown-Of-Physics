@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
+import { getDataDir, registerDataCacheReset } from '../storage/dataDir.ts';
 
 export type AdminRole = 'FULL_ADMIN' | 'QR_SCANNER';
 
@@ -46,21 +47,84 @@ interface PendingOtpChallenge {
   lastSentAt: number;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = getDataDir();
 const ADMIN_AUTH_FILE = path.join(DATA_DIR, 'admin-auth.json');
+const ADMIN_SECRET_FILE = path.join(DATA_DIR, '.admin-session-secret');
+const ADMIN_OTP_FILE = path.join(DATA_DIR, '.admin-otp-challenges.json');
 
-// Ephemeral fallback signing key in memory if no env secret is provided (never written to disk)
-const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+let cachedDiskAdminSecret: string | null = null;
 
 function getSessionSecret(): string {
   const fromEnv =
     process.env.ADMIN_SESSION_SECRET?.trim() || process.env.MEDIA_TOKEN_SECRET?.trim();
-  return fromEnv && fromEnv.length >= 16 ? fromEnv : EPHEMERAL_SESSION_SECRET;
+  if (fromEnv && fromEnv.length >= 16) return fromEnv;
+  if (cachedDiskAdminSecret) return cachedDiskAdminSecret;
+
+  try {
+    if (fs.existsSync(ADMIN_SECRET_FILE)) {
+      const existing = fs.readFileSync(ADMIN_SECRET_FILE, 'utf8').trim();
+      if (existing.length >= 32) {
+        cachedDiskAdminSecret = existing;
+        return cachedDiskAdminSecret;
+      }
+    }
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(ADMIN_SECRET_FILE, generated, { encoding: 'utf8', mode: 0o600 });
+    cachedDiskAdminSecret = generated;
+    return cachedDiskAdminSecret;
+  } catch {
+    cachedDiskAdminSecret = crypto.randomBytes(32).toString('hex');
+    return cachedDiskAdminSecret;
+  }
 }
 
 let cachedConfig: AdminAuthConfig | null = null;
-const pendingChallenges = new Map<string, PendingOtpChallenge>();
 const revokedJtis = new Set<string>();
+
+registerDataCacheReset(() => {
+  cachedConfig = null;
+  cachedDiskAdminSecret = null;
+});
+
+function loadPendingAdminChallenges(): Record<string, PendingOtpChallenge> {
+  const now = Date.now();
+  try {
+    if (fs.existsSync(ADMIN_OTP_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(ADMIN_OTP_FILE, 'utf8')) as Record<
+        string,
+        PendingOtpChallenge
+      >;
+      const active: Record<string, PendingOtpChallenge> = {};
+      if (parsed && typeof parsed === 'object') {
+        for (const [id, ch] of Object.entries(parsed)) {
+          if (ch && typeof ch.expiresAt === 'number' && now <= ch.expiresAt) {
+            active[id] = ch;
+          }
+        }
+      }
+      return active;
+    }
+  } catch {
+    // ignore corrupt OTP store
+  }
+  return {};
+}
+
+function savePendingAdminChallenges(map: Record<string, PendingOtpChallenge>): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpFile = `${ADMIN_OTP_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(map), 'utf8');
+    fs.renameSync(tmpFile, ADMIN_OTP_FILE);
+  } catch (err) {
+    console.warn('[AdminOTP] Failed saving challenge map:', err);
+  }
+}
 
 // Pooled SMTP transporter cache for fast OTP delivery
 let pooledTransporter: ReturnType<typeof nodemailer.createTransport> | null = null;
@@ -609,11 +673,8 @@ export async function createEmailOtpChallenge(
   const otpCode = String(crypto.randomInt(100000, 1000000));
   const now = Date.now();
 
-  for (const [id, ch] of pendingChallenges.entries()) {
-    if (now > ch.expiresAt) pendingChallenges.delete(id);
-  }
-
-  pendingChallenges.set(challengeId, {
+  const challenges = loadPendingAdminChallenges();
+  challenges[challengeId] = {
     challengeId,
     username,
     email: recipientEmail,
@@ -621,7 +682,8 @@ export async function createEmailOtpChallenge(
     expiresAt: now + 5 * 60_000,
     attempts: 0,
     lastSentAt: now,
-  });
+  };
+  savePendingAdminChallenges(challenges);
 
   const delivery = await deliverOtpEmail(recipientEmail, otpCode, username);
 
@@ -642,15 +704,18 @@ export async function resendEmailOtpChallenge(challengeId: string): Promise<{
   deliveredVia?: 'SMTP' | 'PREVIEW_FALLBACK';
   previewCode?: string;
 }> {
-  const existing = pendingChallenges.get(challengeId);
+  const challenges = loadPendingAdminChallenges();
+  const existing = challenges[challengeId];
   const now = Date.now();
   if (!existing || now > existing.expiresAt) {
-    pendingChallenges.delete(challengeId);
+    delete challenges[challengeId];
+    savePendingAdminChallenges(challenges);
     return { ok: false, error: 'Verification session expired. Please sign in again.' };
   }
 
   if (!isAdminEmailApproved(existing.email) || isAdminEmailBlocked(existing.email)) {
-    pendingChallenges.delete(challengeId);
+    delete challenges[challengeId];
+    savePendingAdminChallenges(challenges);
     return { ok: false, error: 'Admin email is blocked or no longer approved.' };
   }
 
@@ -668,7 +733,8 @@ export async function resendEmailOtpChallenge(challengeId: string): Promise<{
   existing.expiresAt = now + 5 * 60_000;
   existing.attempts = 0;
   existing.lastSentAt = now;
-  pendingChallenges.set(challengeId, existing);
+  challenges[challengeId] = existing;
+  savePendingAdminChallenges(challenges);
 
   const delivery = await deliverOtpEmail(existing.email, newOtp, existing.username);
 
@@ -684,34 +750,41 @@ export function verifyEmailOtpChallenge(
   challengeId: string,
   codeInput: string
 ): { ok: true; username: string; email: string } | { ok: false; error: string } {
-  const challenge = pendingChallenges.get(challengeId);
+  const challenges = loadPendingAdminChallenges();
+  const challenge = challenges[challengeId];
   const now = Date.now();
   if (!challenge) {
     return { ok: false, error: 'Verification challenge not found or already used.' };
   }
   if (!isAdminEmailApproved(challenge.email) || isAdminEmailBlocked(challenge.email)) {
-    pendingChallenges.delete(challengeId);
+    delete challenges[challengeId];
+    savePendingAdminChallenges(challenges);
     return { ok: false, error: 'This admin email has been blocked or revoked.' };
   }
   if (now > challenge.expiresAt) {
-    pendingChallenges.delete(challengeId);
+    delete challenges[challengeId];
+    savePendingAdminChallenges(challenges);
     return { ok: false, error: 'Verification code expired. Please sign in again.' };
   }
   if (challenge.attempts >= 5) {
-    pendingChallenges.delete(challengeId);
+    delete challenges[challengeId];
+    savePendingAdminChallenges(challenges);
     return { ok: false, error: 'Too many invalid attempts. Please sign in again.' };
   }
 
   const cleanCode = String(codeInput || '').replace(/\s+/g, '');
   if (!/^\d{6}$/.test(cleanCode)) {
     challenge.attempts += 1;
+    challenges[challengeId] = challenge;
+    savePendingAdminChallenges(challenges);
     return { ok: false, error: 'Please enter the 6-digit verification code.' };
   }
 
   const candidateHash = hashOtp(challengeId, cleanCode);
   if (!timingSafeStringEqual(candidateHash, challenge.otpHash)) {
     challenge.attempts += 1;
-    pendingChallenges.set(challengeId, challenge);
+    challenges[challengeId] = challenge;
+    savePendingAdminChallenges(challenges);
     const remaining = Math.max(0, 5 - challenge.attempts);
     return {
       ok: false,
@@ -722,7 +795,8 @@ export function verifyEmailOtpChallenge(
     };
   }
 
-  pendingChallenges.delete(challengeId);
+  delete challenges[challengeId];
+  savePendingAdminChallenges(challenges);
   return { ok: true, username: challenge.username, email: challenge.email };
 }
 

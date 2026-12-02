@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { getDataDir, registerDataCacheReset } from '../storage/dataDir.ts';
 
 export type NotificationType = 'NEW_CLASS' | 'LIVE_EXAM' | 'ROUTINE' | 'ANNOUNCEMENT';
 
@@ -22,11 +23,14 @@ interface NotificationsDbState {
   readByUser: Record<string, string[]>; // userId -> notificationIds[]
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = getDataDir();
 const NOTIFICATIONS_FILE = path.join(DATA_DIR, 'notifications-db.json');
 const MAX_NOTIFICATIONS = 250;
 
 let memoryCache: NotificationsDbState | null = null;
+registerDataCacheReset(() => {
+  memoryCache = null;
+});
 
 function ensureDir() {
   if (!fs.existsSync(DATA_DIR)) {

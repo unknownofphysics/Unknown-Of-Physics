@@ -602,11 +602,17 @@ export default function StudentAuthModal({ isOpen, onClose }: StudentAuthModalPr
                           {maskedTarget}
                         </span>
                       </p>
-                      {deliveredVia === 'PREVIEW_FALLBACK' && previewCode && (
+                      {deliveredVia === 'PREVIEW_FALLBACK' && previewCode ? (
                         <p className="mt-1.5 font-mono text-sm font-black text-emerald-600 dark:text-emerald-400">
                           Fast Preview OTP: {previewCode}
                         </p>
-                      )}
+                      ) : deliveredVia === 'PREVIEW_FALLBACK' ? (
+                        <p className="mt-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400 leading-relaxed">
+                          লাইভ ইমেইল/SMS OTP পাঠানোর জন্য সার্ভার/Netlify Environment Variables-এ{' '}
+                          <code className="font-mono">SMTP_HOST</code>, <code className="font-mono">SMTP_USER</code>,{' '}
+                          <code className="font-mono">SMTP_PASS</code> (অথবা SMS Gateway) সেট করুন।
+                        </p>
+                      ) : null}
                     </div>
 
                     <div className="space-y-1.5">
@@ -847,11 +853,17 @@ export default function StudentAuthModal({ isOpen, onClose }: StudentAuthModalPr
                         Reset Target:{' '}
                         <span className="font-mono text-blue-600 dark:text-blue-400">{maskedTarget}</span>
                       </p>
-                      {deliveredVia === 'PREVIEW_FALLBACK' && previewCode && (
+                      {deliveredVia === 'PREVIEW_FALLBACK' && previewCode ? (
                         <p className="mt-1.5 font-mono text-sm font-black text-emerald-600 dark:text-emerald-400">
                           Fast Preview OTP: {previewCode}
                         </p>
-                      )}
+                      ) : deliveredVia === 'PREVIEW_FALLBACK' ? (
+                        <p className="mt-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400 leading-relaxed">
+                          লাইভ ইমেইল/SMS OTP পাঠানোর জন্য সার্ভার/Netlify Environment Variables-এ{' '}
+                          <code className="font-mono">SMTP_HOST</code>, <code className="font-mono">SMTP_USER</code>,{' '}
+                          <code className="font-mono">SMTP_PASS</code> (অথবা SMS Gateway) সেট করুন।
+                        </p>
+                      ) : null}
                     </div>
 
                     <div className="space-y-1.5">

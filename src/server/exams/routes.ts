@@ -1,12 +1,12 @@
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
 import { verifyCourseAccess } from '../access/accessGuard.ts';
 import { requireFullAdminAuth } from '../admin/authRoutes.ts';
 import { findStudentById, findStudentByRoll } from '../students/authStore.ts';
 import {
-  CourseExamRecord,
-  ExamQuestionRecord,
-  ExamSubmissionRecord,
+  type CourseExamRecord,
+  type ExamQuestionRecord,
+  type ExamSubmissionRecord,
   appendSubmissionFast,
   computeAdminExamMeritList,
   computeLiveExamMeritList,

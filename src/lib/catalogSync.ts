@@ -19,8 +19,10 @@ export function safeSetLocal(key: string, value: unknown): void {
 
 export async function fetchServerCatalog() {
   try {
-    const res = await fetch('/api/courses/catalog');
+    const res = await fetch('/api/courses/catalog', { cache: 'no-store' });
     if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) return null;
     return await res.json();
   } catch {
     return null;
@@ -139,7 +141,7 @@ export function sanitizeExternalUrl(raw?: string | null): string {
 }
 
 export const DEFAULT_SITE_SETTINGS = {
-  logoUrl: '',
+  logoUrl: '/logo.png',
   idCardBackLogoUrl: '',
   idCardBackText: '',
   freeFolderLogoUrl: '',

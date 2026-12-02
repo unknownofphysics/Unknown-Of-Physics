@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
+import { getDataDir, registerDataCacheReset } from '../storage/dataDir.ts';
 
 export interface StudentLockedIdentity {
   fullName?: boolean;
@@ -99,9 +100,10 @@ interface SetupTicketPayload {
   exp: number;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = getDataDir();
 const STUDENTS_DB_FILE = path.join(DATA_DIR, 'students-db.json');
 const STUDENT_SECRET_FILE = path.join(DATA_DIR, '.student-qr-secret');
+const STUDENT_OTP_FILE = path.join(DATA_DIR, '.student-otp-challenges.json');
 
 let cachedDiskStudentSecret: string | null = null;
 
@@ -140,9 +142,54 @@ const byUserIdIndex = new Map<string, StudentAccountRecord>();
 const byEmailIndex = new Map<string, StudentAccountRecord>();
 const byPhoneIndex = new Map<string, StudentAccountRecord>();
 
-const otpChallenges = new Map<string, StudentOtpChallenge>();
 const consumedSetupTickets = new Set<string>();
 const revokedStudentJtis = new Set<string>();
+
+registerDataCacheReset(() => {
+  memoryState = null;
+  cachedDiskStudentSecret = null;
+  byIdIndex.clear();
+  byUserIdIndex.clear();
+  byEmailIndex.clear();
+  byPhoneIndex.clear();
+});
+
+function loadStudentOtpChallenges(): Record<string, StudentOtpChallenge> {
+  const now = Date.now();
+  try {
+    if (fs.existsSync(STUDENT_OTP_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(STUDENT_OTP_FILE, 'utf8')) as Record<
+        string,
+        StudentOtpChallenge
+      >;
+      const active: Record<string, StudentOtpChallenge> = {};
+      if (parsed && typeof parsed === 'object') {
+        for (const [id, ch] of Object.entries(parsed)) {
+          if (ch && typeof ch.expiresAt === 'number' && now <= ch.expiresAt) {
+            active[id] = ch;
+          }
+        }
+      }
+      return active;
+    }
+  } catch {
+    // ignore corrupt OTP store
+  }
+  return {};
+}
+
+function saveStudentOtpChallenges(map: Record<string, StudentOtpChallenge>): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpFile = `${STUDENT_OTP_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(map), 'utf8');
+    fs.renameSync(tmpFile, STUDENT_OTP_FILE);
+  } catch (err) {
+    console.warn('[StudentOTP] Failed saving challenge map:', err);
+  }
+}
 
 let mutationQueue: Promise<unknown> = Promise.resolve();
 
@@ -694,12 +741,9 @@ export async function createStudentOtpChallenge(params: {
   }
 
   const now = Date.now();
+  const challenges = loadStudentOtpChallenges();
   // Prune expired & check cooldown on active challenge for same target
-  for (const [id, ch] of otpChallenges.entries()) {
-    if (now > ch.expiresAt) {
-      otpChallenges.delete(id);
-      continue;
-    }
+  for (const [id, ch] of Object.entries(challenges)) {
     if (ch.channel === params.channel && ch.identifier === cleanIdentifier) {
       const elapsed = Math.floor((now - ch.lastSentAt) / 1000);
       if (elapsed < 12) {
@@ -709,14 +753,14 @@ export async function createStudentOtpChallenge(params: {
           error: `নতুন OTP পাঠাতে ${12 - elapsed} সেকেন্ড অপেক্ষা করুন।`,
         };
       }
-      otpChallenges.delete(id);
+      delete challenges[id];
     }
   }
 
   const challengeId = crypto.randomBytes(16).toString('hex');
   const otpCode = String(crypto.randomInt(100000, 1000000));
 
-  otpChallenges.set(challengeId, {
+  challenges[challengeId] = {
     challengeId,
     purpose,
     channel: params.channel,
@@ -726,7 +770,8 @@ export async function createStudentOtpChallenge(params: {
     expiresAt: now + 5 * 60_000,
     attempts: 0,
     lastSentAt: now,
-  });
+  };
+  saveStudentOtpChallenges(challenges);
 
   const dispatch = await dispatchStudentOtp(params.channel, cleanIdentifier, otpCode);
 
@@ -807,29 +852,35 @@ export async function verifyStudentOtpChallenge(
     }
   | { ok: false; error: string }
 > {
-  const challenge = otpChallenges.get(challengeId);
+  const challenges = loadStudentOtpChallenges();
+  const challenge = challenges[challengeId];
   const now = Date.now();
   if (!challenge) {
     return { ok: false, error: 'OTP সেশন পাওয়া যায়নি বা ইতিমধ্যে ব্যবহৃত হয়েছে।' };
   }
   if (now > challenge.expiresAt) {
-    otpChallenges.delete(challengeId);
+    delete challenges[challengeId];
+    saveStudentOtpChallenges(challenges);
     return { ok: false, error: 'OTP কোডের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে নতুন OTP নিন।' };
   }
   if (challenge.attempts >= 5) {
-    otpChallenges.delete(challengeId);
+    delete challenges[challengeId];
+    saveStudentOtpChallenges(challenges);
     return { ok: false, error: 'অনেকবার ভুল OTP দেওয়া হয়েছে। অনুগ্রহ করে পুনরায় OTP পাঠান।' };
   }
 
   const cleanCode = String(codeInput || '').replace(/\s+/g, '');
   if (!/^\d{6}$/.test(cleanCode)) {
     challenge.attempts += 1;
+    challenges[challengeId] = challenge;
+    saveStudentOtpChallenges(challenges);
     return { ok: false, error: '৬-সংখ্যার সঠিক OTP কোড লিখুন।' };
   }
 
   if (!timingSafeEqualStr(hashOtp(challengeId, cleanCode), challenge.otpHash)) {
     challenge.attempts += 1;
-    otpChallenges.set(challengeId, challenge);
+    challenges[challengeId] = challenge;
+    saveStudentOtpChallenges(challenges);
     const remaining = Math.max(0, 5 - challenge.attempts);
     return {
       ok: false,
@@ -840,7 +891,8 @@ export async function verifyStudentOtpChallenge(
     };
   }
 
-  otpChallenges.delete(challengeId);
+  delete challenges[challengeId];
+  saveStudentOtpChallenges(challenges);
   const existing = findStudentByChannel(challenge.channel, challenge.identifier);
 
   if (challenge.purpose === 'reset') {

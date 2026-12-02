@@ -5,13 +5,16 @@
 [build.environment]
   NODE_VERSION = "22"
 
-# Once your Express backend (server.ts) is deployed on Render, Railway, Fly.io, or a VPS,
-# uncomment the two lines below and replace YOUR_BACKEND_URL with your live backend URL:
-# [[redirects]]
-#   from = "/api/*"
-#   to = "https://YOUR_BACKEND_URL/api/:splat"
-#   status = 200
-#   force = true
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+# Route all backend API calls directly to the Express Netlify Function
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/api/:splat"
+  status = 200
+  force = true
 
 # SPA fallback so React Router paths (/courses, /profile, /exam/*, etc.) work on refresh
 [[redirects]]

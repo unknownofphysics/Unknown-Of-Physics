@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import {
   signMediaAccessToken,
   verifyCourseAccess,
@@ -11,6 +11,7 @@ import {
 } from '../access/accessGuard.ts';
 import { broadcastNotification } from '../notifications/store.ts';
 import { listAllEnrollments } from '../payments/store.ts';
+import { getDataDir, registerDataCacheReset } from '../storage/dataDir.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -175,7 +176,7 @@ interface PendingUploadSession {
   createdAt: number;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = getDataDir();
 const CURRICULUM_FILE = path.join(DATA_DIR, 'curriculum-db.json');
 const SITE_DB_FILE = path.join(DATA_DIR, 'site-db.json');
 const PROGRESS_FILE = path.join(DATA_DIR, 'progress-db.json');
@@ -232,6 +233,12 @@ let memoryCurriculum: CurriculumState | null = null;
 let memorySiteCatalog: SiteCatalogState | null = null;
 let memoryProgressState: ProgressDbState | null = null;
 const pendingUploads = new Map<string, PendingUploadSession>();
+
+registerDataCacheReset(() => {
+  memoryCurriculum = null;
+  memorySiteCatalog = null;
+  memoryProgressState = null;
+});
 
 function ensureVideosDir(): void {
   if (!fs.existsSync(VIDEOS_DIR)) {

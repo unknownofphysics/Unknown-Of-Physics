@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { getDataDir, registerDataCacheReset } from '../storage/dataDir.ts';
 
 export interface RoutineRecord {
   id: string;
@@ -18,11 +19,14 @@ interface RoutinesDbState {
   routines: RoutineRecord[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = getDataDir();
 const ROUTINES_FILE = path.join(DATA_DIR, 'routines-db.json');
 export const ROUTINES_FILES_DIR = path.join(DATA_DIR, 'routines');
 
 let cache: RoutinesDbState | null = null;
+registerDataCacheReset(() => {
+  cache = null;
+});
 
 export function ensureRoutinesDirs() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });

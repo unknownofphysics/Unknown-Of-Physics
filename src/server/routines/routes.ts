@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import { requireFullAdminAuth } from '../admin/authRoutes.ts';
 import { broadcastNotification } from '../notifications/store.ts';
 import {

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import { requireFullAdminAuth } from '../admin/authRoutes.ts';
+import { getDataDir, registerDataCacheReset } from '../storage/dataDir.ts';
 
 export type MentorApplicationStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
@@ -37,11 +38,14 @@ interface MentorApplicationsDbState {
   applications: MentorApplicationRecord[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = getDataDir();
 const DB_FILE = path.join(DATA_DIR, 'mentor-applications-db.json');
 
 let memoryState: MentorApplicationsDbState | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
+registerDataCacheReset(() => {
+  memoryState = null;
+});
 
 function loadState(): MentorApplicationsDbState {
   if (memoryState) return memoryState;

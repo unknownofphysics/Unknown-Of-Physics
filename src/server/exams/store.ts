@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { getDataDir, registerDataCacheReset } from '../storage/dataDir.ts';
 
 export type ExamMode = 'LIVE' | 'PRACTICE' | 'OFFLINE';
 
@@ -100,7 +101,7 @@ interface CachedExamQuestionPayload {
   }>;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = getDataDir();
 const EXAMS_DB_FILE = path.join(DATA_DIR, 'exams-db.json');
 
 let memoryState: ExamsDatabaseState | null = null;
@@ -120,6 +121,18 @@ let mutationQueue: Promise<unknown> = Promise.resolve();
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let flushInFlight: Promise<void> | null = null;
 let dirtyFlag = false;
+
+registerDataCacheReset(() => {
+  memoryState = null;
+  examsByCourseIndex = new Map();
+  examByCourseAndIdIndex = new Map();
+  submissionsByCourseIndex = new Map();
+  submissionsByExamIndex = new Map();
+  submissionsByExamUserIndex = new Map();
+  meritCache.clear();
+  examPayloadCache.clear();
+  dirtyFlag = false;
+});
 
 function rebuildIndexes(state: ExamsDatabaseState): void {
   const nextExamsByCourse = new Map<string, CourseExamRecord[]>();
